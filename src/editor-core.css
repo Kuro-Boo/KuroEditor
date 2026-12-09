@@ -370,6 +370,23 @@
     margin-block: 0.35rem;
   }
 
+  /* 枠と枠の間（表とコールアウトの間など）の着地点は場所を取らない。
+     ⚠ 1.5em の空行として見せると、公開ページ（着地点は書き出しで外れる）に無い
+       空白が編集画面にだけ出て、しかも消しても入れ直されるので「消せない空白」に
+       見えた（2026-12-09 利用者）。流れの外に置き、前後の枠の margin は公開ページと
+       同じに畳ませる。キャレットが入る・隙間を押すと本物の段落に昇格して見える
+       （_promoteHiddenCaretSlotAtSelection・_insertParagraphAtBlankPoint）。
+     末尾の着地点（:last-child）は従来どおり見せる（文書の最後に打つ場所）。 */
+  .kuro-pane__wysiwyg > [data-kuro-caret-slot]:not(:last-child) {
+    position: absolute;
+    width: 1px;
+    height: 0;
+    min-height: 0;
+    margin: 0;
+    overflow: hidden;
+    pointer-events: none;
+  }
+
   .kuro-editor--view .kuro-pane__wysiwyg > [data-kuro-caret-slot] {
     display: none;
   }

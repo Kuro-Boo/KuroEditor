@@ -1440,6 +1440,18 @@ describe('KuroEditor', () => {
       expect(drop.defaultPrevented).toBe(true)   // ブラウザにファイルを開かせもしない
     })
 
+    it('閲覧モードでは表のセルも打てない(保存の形は contenteditable="true" のまま)', () => {
+      const html = '<table class="kuro-table"><tbody><tr><td contenteditable="true">a</td></tr></tbody></table>'
+      const ed = new KuroEditor(makeMount(), { initialContent: html })
+      ed.setMode('view')
+      expect(ed.wysiwyg.querySelector('td').getAttribute('contenteditable')).toBe('false')
+      expect(ed.getContent()).toContain('contenteditable="true"')
+      ed.setContent(html)   // 閲覧中に差し替えても
+      expect(ed.wysiwyg.querySelector('td').getAttribute('contenteditable')).toBe('false')
+      ed.setMode('wysiwyg')
+      expect(ed.wysiwyg.querySelector('td').getAttribute('contenteditable')).toBe('true')
+    })
+
     it('閲覧モードでは画像ペーストも挿入しない', () => {
       const onMediaUpload = vi.fn()
       const ed = new KuroEditor(makeMount(), { initialContent: '<p>Hi</p>', onMediaUpload })

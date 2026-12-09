@@ -162,7 +162,7 @@ export * from './contact.js'
 // CONSTANTS
 // ═══════════════════════════════════════════════════════════════════════════════
 
-export const VERSION = '2.51.1'
+export const VERSION = '2.51.2'
 
 /** 変更の通知（onBlockChange）と、保留中のリモート更新を確定する無操作時間 (ms) */
 const HIST_DEBOUNCE_MS = 400
@@ -8505,6 +8505,8 @@ export class KuroEditor {
       this._historyCaretBoundary()
       // キャレットが読みの中・読みの後ろに入ったら、ルビの直後へ出す
       this._guardRubyCaret()
+      // 枠と枠の間の見えない着地点に入ったら、本物の空行にして見せる
+      if (this._mode === 'wysiwyg') this._promoteHiddenCaretSlotAtSelection()
       // ⚠ 本文の中にキャレットがある間は、その位置を【常に】控える。blur のときだけ
       //   覚えていると、本文を一度も触っていない状態でツールバーから挿入したとき
       //   「最後に居た場所」が無く、挿入が本文の先頭に飛ぶ（＝画面も先頭へ戻る）。
@@ -9796,12 +9798,22 @@ export class KuroEditor {
    *      閲覧中なのに本文が変わってしまう → disabled にする
    * （ポップアップ類は各ハンドラが _mode === 'wysiwyg' を見ているので出ない）
    */
+  /**
+   * ③ 表のセルは保存の形でも contenteditable="true" を持つ(normalize.js)。親を false にしても
+   *    セルだけ打てる島になる(2026-12-04 利用者「目標タブの表示で…テーブルに限ってできてしまう」)
+   *    → 閲覧中は false にする。保存の形は normalize が true に戻すので、閲覧中に getContent しても変わらない。
+   */
+  _applyViewCells(on) {
+    for (const c of this.wysiwyg.querySelectorAll('td[contenteditable], th[contenteditable]')) c.setAttribute('contenteditable', on ? 'false' : 'true')
+  }
+
   _applyViewMode(on) {
     this.wysiwyg.setAttribute('contenteditable', on ? 'false' : 'true')
     this.root.classList.toggle('kuro-editor--view', on)
     this.pane.classList.toggle('kuro-pane--view', on)
 
     for (const ta of this.wysiwyg.querySelectorAll('.kuro-code__area')) ta.readOnly = on
+    this._applyViewCells(on)
 
     const chrome = [
       this._tabUndoBtn, this._tabRedoBtn, this._mmenuUndoBtn, this._mmenuRedoBtn,
@@ -13191,6 +13203,7 @@ export class KuroEditor {
       this._ensureCaretSlots()
       this._dropStaleFrameIndent(this.wysiwyg)
       if (this._mode === 'source') this.sourceArea.value = html ?? ''
+      if (this._mode === 'view') this._applyViewCells(true)
       this.toc._doUpdate()
       this._initAllCodeBlocks()
       this._updateCharCount()
@@ -13656,6 +13669,26 @@ export class KuroEditor {
     return slot
   }
 
+  /** 枠と枠の間の着地点（場所を取らず見えない。editor-core.css）。 */
+  _isHiddenCaretSlot(el) {
+    return !!el?.hasAttribute?.('data-kuro-caret-slot') &&
+      el.parentElement === this.wysiwyg && !!el.nextElementSibling
+  }
+
+  /**
+   * キャレットが見えない着地点に入ったら、本物の段落にして見せる。
+   * 見えないままだとキャレットも打った字の行き先も分からない。
+   * 昇格した空行は普通の段落なので Backspace で消せ、消せば見えない着地点に戻る。
+   */
+  _promoteHiddenCaretSlotAtSelection() {
+    const sel = window.getSelection()
+    if (!sel?.rangeCount || !sel.isCollapsed) return null
+    let el = sel.anchorNode
+    if (el?.nodeType === Node.TEXT_NODE) el = el.parentElement
+    const slot = el?.closest?.('[data-kuro-caret-slot]')
+    return this._isHiddenCaretSlot(slot) ? this._promoteCaretSlot(slot) : null
+  }
+
   _promoteCaretSlotAtSelection() {
     const sel = window.getSelection()
     if (!sel?.rangeCount) return null
@@ -13693,7 +13726,8 @@ export class KuroEditor {
     const landing = block.nextElementSibling
     if (!landing || this._isCaretBarrier(landing)) return false
     e.preventDefault()
-    return this._placeCaretIn(landing)
+    return this._placeCaretIn(
+      this._isHiddenCaretSlot(landing) ? this._promoteCaretSlot(landing) : landing)
   }
 
   /**

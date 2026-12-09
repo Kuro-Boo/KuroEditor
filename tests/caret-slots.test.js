@@ -1,5 +1,10 @@
 import { describe, it, expect, beforeEach } from 'vitest'
+import { readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { KuroEditor } from '../src/editor.js'
+
+const here = dirname(fileURLToPath(import.meta.url))
 
 function makeEditor(html, options = {}) {
   const mount = document.createElement('div')
@@ -39,6 +44,47 @@ describe('caret landing slots for terminal/frame blocks', () => {
     expect([...ed.wysiwyg.children].map((el) =>
       el.hasAttribute('data-kuro-caret-slot') ? 'slot' : el.tagName.toLowerCase(),
     )).toEqual(['hr', 'slot', 'table', 'slot'])
+  })
+
+  // 表とコールアウトの間に 1.5em の空行が見え、消しても入れ直されて「消せない空白」
+  // になっていた（2026-12-09）。間の着地点は場所を取らず、入ったときだけ段落になる。
+  describe('slot between adjacent frames', () => {
+    const html = '<table><tbody><tr><td>A</td></tr></tbody></table>' +
+      '<div class="kuro-callout kuro-callout--note"><p>B</p></div>'
+
+    it('is hidden (takes no space) while the terminal slot stays visible', () => {
+      const css = readFileSync(join(here, '..', 'src', 'editor-core.css'), 'utf8')
+      expect(css).toMatch(/\[data-kuro-caret-slot\]:not\(:last-child\)\s*\{[^}]*position:\s*absolute[^}]*height:\s*0/)
+      const ed = makeEditor(html)
+      const [, between] = ed.wysiwyg.children
+      expect(ed._isHiddenCaretSlot(between)).toBe(true)
+      expect(ed._isHiddenCaretSlot(ed.wysiwyg.lastElementChild)).toBe(false)
+      expect(ed.getContent()).not.toContain('<p><br></p>')
+    })
+
+    it('ArrowDown out of the table turns it into a real, visible paragraph', () => {
+      const ed = makeEditor(html, { blockIds: true })
+      caretAtEnd(ed.wysiwyg.querySelector('td'))
+      ed.wysiwyg.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }))
+      const p = ed.wysiwyg.children[1]
+      expect(p.hasAttribute('data-kuro-caret-slot')).toBe(false)
+      expect(p.getAttribute('data-bid')).toBeTruthy()
+    })
+
+    it('a caret that lands in it promotes it; deleting the paragraph leaves only a hidden slot', async () => {
+      const ed = makeEditor(html)
+      const between = ed.wysiwyg.children[1]
+      caretAtEnd(between)
+      document.dispatchEvent(new Event('selectionchange'))
+      expect(between.hasAttribute('data-kuro-caret-slot')).toBe(false)
+      window.getSelection().removeAllRanges()
+      between.remove()
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      const again = ed.wysiwyg.children[1]
+      expect(again.hasAttribute('data-kuro-caret-slot')).toBe(true)
+      expect(ed._isHiddenCaretSlot(again)).toBe(true)
+      expect(ed.getContent()).not.toContain('<p><br></p>')
+    })
   })
 
   it('does not add a slot when a normal following paragraph already exists', () => {
