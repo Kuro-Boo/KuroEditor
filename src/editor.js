@@ -162,7 +162,7 @@ export * from './contact.js'
 // CONSTANTS
 // ═══════════════════════════════════════════════════════════════════════════════
 
-export const VERSION = '2.51.2'
+export const VERSION = '2.52.0'
 
 /** 変更の通知（onBlockChange）と、保留中のリモート更新を確定する無操作時間 (ms) */
 const HIST_DEBOUNCE_MS = 400
@@ -7331,6 +7331,16 @@ export class KuroEditor {
    *   modalToolbar?: HTMLElement,  // host element to mount the modal menu bar into (slot mode)
    *   modalMenu?: boolean,         // false でモーダルメニュー(mmenu)を表示しない（既定 true）。
    *                                // 要素自体は生成されるので this.mmenu 参照は従来どおり有効。
+   *   toolbarUi?: boolean,         // false で上の帯を畳んだ状態で始める(既定 true)。setToolbar(true) で出す。
+   *                                // 文字を選んだ時のポップアップは、この設定によらず出る。
+   *   tools?: string[] | null,     // 上の帯を「道具だけ」にし、出す道具と並びを選ぶ(既定 null = すべて)。
+   *                                // 'undo' 'redo' 'checklist' 'emoji' 'table' 'media' 'code' 'hr' 'roundbox'
+   *                                // 'link'。渡すと、編集・閲覧・HTML の切り替え、保存、目次、文字数は出さない。
+   *                                // 'checklist' は、ここで名指ししたときだけ出る。
+   *   minHeight?: string | null,   // 本文の欄の最小の高さ(CSS の長さ)。既定 null = 16rem。
+   *   placeholder?: string | null, // 空の時に出す文。既定 null = エディタの決まった文。
+   *   viewCheck?: boolean,         // true で、閲覧モードのままチェックリストの箱を押せる(既定 false)。
+   *                                // 押すと編集と同じく onDirty が呼ばれる。保存と権限はホストが受け持つ。
    *   saveUi?: boolean,            // false で保存 UI（自動保存チェック＋保存ボタン。タブバー・
    *                                // mmenu 両方）を非表示にし、内蔵の自動保存タイマーも無効化
    *                                // （既定 true）。ホスト側が保存を完全に管理する場合に使う。
@@ -7431,6 +7441,11 @@ export class KuroEditor {
       urlResolver: defaultResolver,
       modalToolbar: null,
       modalMenu: true,
+      toolbarUi: true,
+      tools: null,
+      minHeight: null,
+      placeholder: null,
+      viewCheck: false,
       saveUi: true,
       canvasDark: null,
       canvasDarkUi: false,
@@ -7524,6 +7539,9 @@ export class KuroEditor {
     // ホストが options.canvasDark を指定した場合はそちらが localStorage より優先。
     const initialCanvasDark = this.options.canvasDark ?? this._readCanvasDarkPref()
     if (initialCanvasDark) this.root.classList.add('kuro-editor--canvas-dark')
+    if (!this.options.toolbarUi) this.root.classList.add('kuro-editor--no-toolbar')
+    if (this.options.viewCheck) this.root.classList.add('kuro-editor--view-check')
+    if (this.options.minHeight) this.root.style.setProperty('--kuro-canvas-min-height', this.options.minHeight)
     // ホスト指定のキャンバス配色（canvasColors / canvasDarkColors のうち
     // 現在モード側）をインライン変数で反映
     this._applyCanvasColors()
@@ -7666,7 +7684,8 @@ export class KuroEditor {
       attrs: { type: 'button', title: tr('kuroEditor.title') },
     })
     this._tabUndoBtn.addEventListener('click', () => this._undo())
-    tabActions.appendChild(this._tabUndoBtn)
+    const only = Array.isArray(this.options.tools) ? this.options.tools : null
+    if (!only) tabActions.appendChild(this._tabUndoBtn)
 
     this._tabRedoBtn = createElement('button', {
       className: 'kuro-tabs__action',
@@ -7674,7 +7693,7 @@ export class KuroEditor {
       attrs: { type: 'button', title: tr('kuroEditor.title2') },
     })
     this._tabRedoBtn.addEventListener('click', () => this._redo())
-    tabActions.appendChild(this._tabRedoBtn)
+    if (!only) tabActions.appendChild(this._tabRedoBtn)
 
     const tabActionDefs = [
       { label: '😊',       id: 'emoji', title: tr('kuroEditor.title3') },
@@ -7692,9 +7711,15 @@ export class KuroEditor {
         ? [{ label: ICON.job, id: 'job', title: JOB_UI.btn }] : []),
       ...(this.options.contactUi
         ? [{ label: ICON.form, id: 'contact', title: KuroEditor.CONTACT_BTN_TITLE }] : []),
+      ...(only ? [{ label: '☑︎', id: 'checklist', title: tr('ulstyleoptions.title13') }] : []),
     ]
     this._tabActionBtns = {}
-    for (const { label, id, title } of tabActionDefs) {
+    // tools を渡されたら、名指しされた道具だけを、その並びで出す(知らない名前は読み飛ばす)
+    const builtin = { undo: this._tabUndoBtn, redo: this._tabRedoBtn }
+    const picked = only ? only.map((id) => builtin[id] ?? tabActionDefs.find((d) => d.id === id)).filter(Boolean) : tabActionDefs
+    for (const def of picked) {
+      if (def instanceof HTMLElement) { tabActions.appendChild(def); continue }
+      const { label, id, title } = def
       const btn = createElement('button', {
         className: 'kuro-tabs__action',
         html: label,
@@ -7849,7 +7874,8 @@ export class KuroEditor {
     }
     row2.appendChild(row2Right)
 
-    this.tabBar.appendChild(row1)
+    if (only) row2Right.remove()   // 道具だけの帯には文字数を出さない
+    else this.tabBar.appendChild(row1)
     this.tabBar.appendChild(row2)
     this.root.appendChild(this.tabBar)
 
@@ -7871,7 +7897,7 @@ export class KuroEditor {
    * タスク内で完結するので描画には出ない（ちらつかない）。
    */
   _syncCharCountSlot() {
-    if (!this.charCount || !this._row2Right) return
+    if (!this.charCount || !this._row2Right?.isConnected) return
     // 'top' は幅に関係なく 1 段目に据え置く。**ここで戻さない** ——
     // 戻すと、2 段目の右端を使うホスト(KuroNote のキーボード開閉ボタン)と
     // 場所を取り合って、幅が変わるたびに入れ替わる。
@@ -7913,7 +7939,7 @@ export class KuroEditor {
         'aria-multiline': 'true',
         'aria-label': tr('kuroEditor.ariaLabel6'),
         spellcheck: 'false',
-        'data-placeholder': tr('kuroEditor.dataPlaceholder'),
+        'data-placeholder': this.options.placeholder ?? tr('kuroEditor.dataPlaceholder'),
       },
     })
 
@@ -8691,7 +8717,13 @@ export class KuroEditor {
     //    本文の編集を邪魔しない。
     //  閲覧モードではトグルしない（チェックは本文の変更 ＝ 編集不可の原則どおり。
     //  「読者がチェックできる Todo」は保存が絡むのでホスト側の責務）。
+    //  ホストが viewCheck: true で引き受けたときだけ、閲覧モードでもトグルする。
     this.wysiwyg.addEventListener('pointerdown', (e) => {
+      if (this._mode === 'view' && this.options.viewCheck) {
+        const li = this._checklistItemAt(e.target)
+        if (li && this._checklistMarkerHit(li, e)) { e.preventDefault(); this._toggleCheckItem(li) }
+        return
+      }
       if (this._mode !== 'wysiwyg') return
       // ルビの読みを押したら、親文字を選んで読み欄を開く（読みは本文の上では直さない）
       if (this._onRubyTextPointerDown(e)) return
@@ -9498,6 +9530,29 @@ export class KuroEditor {
   _toggleCheckItem(li) {
     if (li.getAttribute(CHECKED_ATTR) === '1') li.removeAttribute(CHECKED_ATTR)
     else li.setAttribute(CHECKED_ATTR, '1')
+  }
+
+  /** 道具の「チェックリスト」。最後に居た行(無ければ末尾の新しい行)をチェックリストにする。 */
+  _insertChecklist() {
+    this.wysiwyg.focus()
+    const sel = window.getSelection()
+    const range = document.createRange()
+    const last = this._savedRange
+    if (last && last.startContainer !== this.wysiwyg && this.wysiwyg.contains(last.startContainer)) {
+      range.setStart(last.startContainer, last.startOffset)
+      range.setEnd(last.endContainer, last.endOffset)
+    } else {
+      const p = document.createElement('p')
+      p.appendChild(document.createElement('br'))
+      this.wysiwyg.appendChild(p)
+      range.setStart(p, 0)
+      range.collapse(true)
+    }
+    sel.removeAllRanges()
+    sel.addRange(range)
+    // 1 行なら打って作る時([] + スペース)と同じ道、何行か選んでいれば記号の付け替えと同じ道
+    if (range.collapsed) this._startChecklist(false)
+    else this._applyULStyle(CHECKLIST_CLASS)
   }
 
   /**
@@ -12056,6 +12111,7 @@ export class KuroEditor {
       case 'link':     this._insertLink();      break
       case 'media':    this._promptMedia();     break
       case 'roundbox': this._insertRoundbox();  break
+      case 'checklist': this._insertChecklist(); break
       case 'recipe':   this._openRecipeDialog(); break
       case 'job':      this._openAtomicDialog('job'); break
       case 'contact':  this._openAtomicDialog('contact'); break
@@ -13893,6 +13949,12 @@ export class KuroEditor {
    * @param {'wysiwyg'|'view'|'source'} mode
    */
   setMode(mode)  { this._setMode(mode) }
+
+  /** 上の帯を出す・畳む(toolbarUi)。 */
+  setToolbar(on) { this.root.classList.toggle('kuro-editor--no-toolbar', !on) }
+
+  /** @returns {boolean} 上の帯が出ているか。 */
+  isToolbarVisible() { return !this.root.classList.contains('kuro-editor--no-toolbar') }
 
   /** @returns {'wysiwyg'|'view'|'source'} */
   getMode()      { return this._mode }

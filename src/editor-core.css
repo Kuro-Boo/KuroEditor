@@ -222,6 +222,9 @@
      row1 (top)   : タブ ┃ 自動保存・保存・ToC を両端配置
      row2 (bottom): 基本アクション群 — 必要に応じて折り返し
   */
+  /* ホストが上の帯を畳んだとき(toolbarUi: false・setToolbar) */
+  .kuro-editor--no-toolbar > .kuro-tabs { display: none; }
+
   .kuro-tabs {
     @apply flex flex-col
            border-b border-neutral-700 bg-neutral-800 flex-shrink-0;
@@ -356,7 +359,7 @@
     background: var(--kuro-canvas-bg);
     color: var(--kuro-canvas-text);
     caret-color: var(--kuro-canvas-caret);
-    min-height: 16rem;
+    min-height: var(--kuro-canvas-min-height, 16rem);
     /* flex 子としても縮めるようにし、本文は見えている幅で折り返す。
        長い英字列/URL など分割不能なトークンも枠内に収める。 */
     min-width: 0;
@@ -505,6 +508,7 @@
   /* チェックリストの箱 — タップで data-checked をトグルする */
   .kuro-pane__wysiwyg ul.kuro-ul-check > li::before { cursor: pointer; }
   .kuro-pane--view .kuro-pane__wysiwyg ul.kuro-ul-check > li::before { cursor: default; }
+  .kuro-editor--view-check .kuro-pane--view .kuro-pane__wysiwyg ul.kuro-ul-check > li::before { cursor: pointer; }
   .kuro-pane--view a { cursor: pointer; }
 
   /* 閲覧モード中は編集アクション (挿入系・Undo/Redo) が disabled になる */
