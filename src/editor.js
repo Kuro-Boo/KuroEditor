@@ -9,6 +9,7 @@
 
 // IME 変換中のキー入力の判定（管理画面など、エディタの外と共通の唯一実装）。
 import { isImeComposing } from './ime.js'
+import { applyChapterFrame, isChapterFrame } from './chapter-frame.js'
 // DOM 非依存の共有ブロック純関数（Worker / 同期サーバーと共通の唯一実装）。
 import {
   isValidBid,
@@ -162,7 +163,7 @@ export * from './contact.js'
 // CONSTANTS
 // ═══════════════════════════════════════════════════════════════════════════════
 
-export const VERSION = '2.52.0'
+export const VERSION = '2.53.0'
 
 /** 変更の通知（onBlockChange）と、保留中のリモート更新を確定する無操作時間 (ms) */
 const HIST_DEBOUNCE_MS = 400
@@ -835,6 +836,7 @@ export function getSelectionRect() {
 
 // IME 変換中のキー入力か —— 判定は ime.js(管理画面など、エディタの外の入力欄も同じものを使う)
 export { isImeComposing }
+export { applyChapterFrame, isChapterFrame }
 
 /** Simple debounce helper */
 function debounce(fn, ms) {
@@ -7377,6 +7379,12 @@ export class KuroEditor {
    *     cellFocusBg?: string,
    *     dragOverBg?: string,
    *   } | null,
+   *   chapterFrame?: {             // 章(見出し 1)を囲む縁(既定 null = 囲まない・#spec-chapter-frame)。
+   *     svg: string,               // ホストが縁デザイン辞書(frames.entamy.com)から取って渡す。エディタは
+   *     slice: number,             // 渡された縁で表示するだけで、選ばない・取りに行かない・保存しない
+   *     width: number,             // (本文の HTML は変わらない)。後から setChapterFrame() で替える。
+   *     colors: { light: string, dark: string },
+   *   } | null,
    *   recipeUi?: boolean,          // ツールバー（タブバー下段 / mmenu）の 🔗 リンクの右に
    *                                // 「鍋」ボタンを出し、RecipeCard（レシピの構造化ブロック）を
    *                                // 挿入・編集できるようにする（既定 true = 表示）。
@@ -7468,6 +7476,7 @@ export class KuroEditor {
       blockIds: false,
       canvasColors: null,
       canvasDarkColors: null,
+      chapterFrame: null,
       clipControl: false,
       onClipCopy: null,
       onClipCut: null,
@@ -7545,6 +7554,7 @@ export class KuroEditor {
     // ホスト指定のキャンバス配色（canvasColors / canvasDarkColors のうち
     // 現在モード側）をインライン変数で反映
     this._applyCanvasColors()
+    this._applyChapterFrame()
 
     this._buildMMenu()
     this._buildTabs()
@@ -8661,7 +8671,7 @@ export class KuroEditor {
     this.wysiwyg.addEventListener('pointerdown', () => {
       if (this._histTimer != null && !this._composing) this._commitSnapshot()
     })
-    this.wysiwyg.addEventListener('compositionend', () => { this._composing = false; this._noteHistoryCaret() })
+    this.wysiwyg.addEventListener('compositionend', () => { this._composing = false; this._wrapLooseLine(); this._noteHistoryCaret() })
     this.wysiwyg.addEventListener('beforeinput', (e) => {
       // Editing-only caret slots become real paragraphs only when the user
       // starts entering content into one.
@@ -8689,6 +8699,7 @@ export class KuroEditor {
       // stopPropagation する）。textarea の dirty 検知 + undo 履歴は
       // _wireCodeBlock 内の専用 input リスナーが直接駆動する。
       // ルビの形を直す（親文字が空・読みが空・読みの後ろに入った字）。変換中は触らない。
+      if (!e.isComposing) this._wrapLooseLine()
       if (!e.isComposing) this._repairRubies()
       this._markDirty()
       this._scheduleSnapshot()
@@ -8733,10 +8744,11 @@ export class KuroEditor {
         this._placeCaretIn(this._promoteCaretSlot(tappedSlot))
         return
       }
-      // A tap on canvas whitespace (not inside an authored block) creates a
-      // paragraph at that vertical position. This is also the reliable escape
-      // hatch below terminal atomic/frame blocks on Android contenteditable.
-      if (e.target === this.wysiwyg && this._insertParagraphAtBlankPoint(e.clientY)) {
+      // A tap on canvas whitespace creates a paragraph only where no line can be
+      // made otherwise, or below the content (see _insertParagraphAtBlankPoint).
+      // This is also the reliable escape hatch below terminal atomic/frame blocks
+      // on Android contenteditable. 右クリックでは作らない。
+      if (e.target === this.wysiwyg && !(e.button > 0) && this._insertParagraphAtBlankPoint(e.clientY)) {
         e.preventDefault()
         return
       }
@@ -13627,6 +13639,33 @@ export class KuroEditor {
     this._blockIdObserver.observe(this.wysiwyg, { childList: true, subtree: true })
   }
 
+  /**
+   * 段落に包まれずに本文の直下へ入った、いま打っている行を段落にする（blockIds のときだけ）。
+   *
+   * 空の本文へキーボードで入って（題の欄から Tab など）打つと、1 行目は <p> ではなく裸の文字になる。
+   * 裸の文字には data-bid が付かないので、開いた端末ごとに別の ID が振られ、同時に直した 1 行目が
+   * 「別の段落」として 2 つに増えていた（2026-12-29）。
+   * 変換の途中では触らない（文字を動かすと変換が切れる）。隣が行内の要素・文字なら 1 行の途中なので触らない。
+   */
+  _wrapLooseLine() {
+    if (!this.options.blockIds || this._composing) return
+    const sel = window.getSelection()
+    const text = sel?.rangeCount ? sel.anchorNode : null
+    if (text?.nodeType !== Node.TEXT_NODE || text.parentNode !== this.wysiwyg || !text.data.trim()) return
+    const isBlock = (n) => !n || (n.nodeType === Node.ELEMENT_NODE &&
+      /^(P|DIV|H[1-6]|UL|OL|TABLE|FIGURE|BLOCKQUOTE|PRE|HR|SECTION|DETAILS)$/.test(n.tagName))
+    const next = text.nextSibling
+    const trailingBr = next?.nodeName === 'BR' && isBlock(next.nextSibling) ? next : null   // Chrome が行末に置く支え
+    if (!isBlock(text.previousSibling) || !(trailingBr || isBlock(next))) return
+    const offset = sel.anchorOffset
+    const p = document.createElement('p')
+    text.before(p)
+    p.appendChild(text)
+    trailingBr?.remove()
+    this._tagBlock(p, true)
+    sel.collapse(text, Math.min(offset, text.length))
+  }
+
   /** Ensure every top-level block carries a unique data-bid. */
   _ensureBlockIds() {
     for (const el of this.wysiwyg.children) this._tagBlock(el)
@@ -13786,37 +13825,66 @@ export class KuroEditor {
       this._isHiddenCaretSlot(landing) ? this._promoteCaretSlot(landing) : landing)
   }
 
+  /** 段落・見出し・リストの先頭か末尾へキャレットを置く（リストは最初か最後の項目）。 */
+  _placeCaretAtLineEdge(el, edge) {
+    const items = el.matches('ul, ol') ? el.querySelectorAll('li') : []
+    const line = (edge === 'end' ? items[items.length - 1] : items[0]) ?? el
+    if (!this._placeCaretIn(line)) return false
+    if (edge === 'end') {
+      const sel = window.getSelection()
+      sel.selectAllChildren(line)
+      sel.collapseToEnd()
+      this._savedRange = sel.getRangeAt(0).cloneRange()
+    }
+    return true
+  }
+
+  /** 文字も画像も無い段落・空行か（末尾を押したとき、もう 1 行足さずにここへ入る）。 */
+  _isBlankLine(el) {
+    if (!el?.matches?.('p, div[data-kuro-block=""]')) return false
+    return el.textContent.trim() === '' && [...el.children].every((c) => c.tagName === 'BR')
+  }
+
   /**
-   * Insert an authored paragraph where the user taps genuine canvas whitespace.
-   * A tap beside an existing block (inside its vertical band) is left native.
+   * 本文の余白を押したとき、そこに段落が要るなら作ってキャレットを置く。
+   *
+   * 作るのは【そこに行を作るほかの方法が無い所】と【本文の末尾より下】だけ（2026-12-28 利用者
+   * 「カーソルを移動させるだけで、改行が増えます」「末尾だけは足してください」）。
+   *   - 枠（表・コールアウト・画像・URL カードなど）と枠の間・先頭の枠の上 … 作る（隣に Enter を押せる行が無い）
+   *   - 末尾より下 … 作る。末尾がもう空行なら、足さずにそこへ入る（押すたびに増えない）
+   *   - それ以外（隣に普通の行がある隙間）… 作らない。隣の行へ入る
+   * @returns {boolean} こちらでキャレットを置いたか（false ならブラウザに任せる）
    */
   _insertParagraphAtBlankPoint(clientY) {
-    const children = [...this.wysiwyg.children]
-    let ref = null
-    if (children.length) {
-      const rects = children.map((el) => [el, el.getBoundingClientRect()])
-      if (clientY < rects[0][1].top) {
-        ref = rects[0][0]
-      } else {
-        let foundGap = false
-        for (let i = 0; i < rects.length - 1; i++) {
-          if (clientY >= rects[i][1].bottom && clientY <= rects[i + 1][1].top) {
-            ref = rects[i + 1][0]
-            foundGap = true
-            break
-          }
-        }
-        if (!foundGap && clientY <= rects[rects.length - 1][1].bottom) return false
-      }
+    const blocks = [...this.wysiwyg.children].filter((el) => !el.hasAttribute('data-kuro-caret-slot'))
+    const rects = blocks.map((el) => el.getBoundingClientRect())
+    const last = blocks.length - 1
+    let ref = null   // この前に入れる（null は末尾）
+    if (blocks.length && clientY <= rects[last].bottom) {
+      const i = clientY < rects[0].top ? 0
+        : rects.findIndex((r, n) => n > 0 && clientY >= rects[n - 1].bottom && clientY <= r.top)
+      if (i < 0) return false
+      const next = blocks[i], prev = blocks[i - 1]
+      // URL カードの包みも、横で Enter を押しても行を作れない（字がカードの段落に混ざる）ので枠と同じ
+      const isLine = (el) => !this._isCaretBarrier(el) &&
+        !(el.getAttribute('data-kuro-block') === '' && el.querySelector(KuroEditor.ATOMIC_CARD_SEL))
+      const nextLine = isLine(next), prevLine = !!prev && isLine(prev)
+      if (nextLine && (prevLine || !prev)) return false
+      // 片側だけが枠の隙間は、ブラウザに任せると本文の直下（どの行でもない所）に入り、打った字が
+      // 行の外へ落ちる。行の側の端へ置く。
+      if (prevLine) return this._placeCaretAtLineEdge(prev, 'end')
+      if (nextLine) return this._placeCaretAtLineEdge(next, 'start')
+      ref = next
+    } else if (this._isBlankLine(blocks[last])) {
+      return this._placeCaretIn(blocks[last])
     }
 
     // Reuse a slot already occupying the chosen gap/tail; the explicit tap
     // turns it into authored content even before text is entered.
-    const candidate = ref?.hasAttribute('data-kuro-caret-slot')
-      ? ref
-      : (!ref && this.wysiwyg.lastElementChild?.hasAttribute('data-kuro-caret-slot')
-          ? this.wysiwyg.lastElementChild : null)
-    if (candidate) return this._placeCaretIn(this._promoteCaretSlot(candidate))
+    const before = ref ? ref.previousElementSibling : this.wysiwyg.lastElementChild
+    if (before?.hasAttribute('data-kuro-caret-slot')) {
+      return this._placeCaretIn(this._promoteCaretSlot(before))
+    }
 
     const p = document.createElement('p')
     p.appendChild(document.createElement('br'))
@@ -14007,10 +14075,24 @@ export class KuroEditor {
     if (this.tabCanvasDarkCheck) this.tabCanvasDarkCheck.checked = !!dark
     this._writeCanvasDarkPref(!!dark)
     this._applyCanvasColors()
+    this._applyChapterFrame()
   }
 
   /** @returns {boolean} whether the editing canvas is in dark mode. */
   isCanvasDark() { return this.root.classList.contains('kuro-editor--canvas-dark') }
+
+  /**
+   * 章(見出し 1)を囲む縁を替える。形は options.chapterFrame と同じ。null で通常の表示に戻す。
+   * 見た目だけで、本文・未保存の印・元に戻す履歴には触れない。
+   */
+  setChapterFrame(frame) {
+    this.options.chapterFrame = frame || null
+    this._applyChapterFrame()
+  }
+
+  _applyChapterFrame() {
+    applyChapterFrame(this.root, this.options.chapterFrame, this.isCanvasDark())
+  }
 
   /**
    * Set the 通常モード canvas palette (the host site's real colors) at runtime.

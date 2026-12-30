@@ -179,4 +179,44 @@ describe('getBuildImage / stripBlockIds — build output without editing ids', (
     expect(ed.getContent()).toContain('data-bid')
     expect(ed.getBuildImage()).not.toContain('data-bid')
   })
+
+  // 空の本文へキーボードで入って打った 1 行目（裸の文字）を、段落にして ID を付ける（2026-12-29）
+  const typeLoose = (ed, node, type = 'input') => {
+    ed.wysiwyg.append(node)
+    window.getSelection().collapse(node, node.length)
+    ed.wysiwyg.dispatchEvent(new Event(type, { bubbles: true }))
+  }
+
+  it('wraps the first bare line typed into an empty body and keeps the caret', () => {
+    const ed = new KuroEditor(makeMount(), { blockIds: true, initialContent: '' })
+    ed.wysiwyg.innerHTML = ''
+    typeLoose(ed, document.createTextNode('一'))
+    const p = ed.wysiwyg.firstElementChild
+    expect(p.tagName).toBe('P')
+    expect(p.textContent).toBe('一')
+    expect(p.getAttribute('data-bid')).toBeTruthy()
+    expect(window.getSelection().anchorNode).toBe(p.firstChild)
+    expect(window.getSelection().anchorOffset).toBe(1)
+  })
+
+  it('waits for the end of an IME composition before wrapping', () => {
+    const ed = new KuroEditor(makeMount(), { blockIds: true, initialContent: '' })
+    ed.wysiwyg.innerHTML = ''
+    ed.wysiwyg.dispatchEvent(new Event('compositionstart'))
+    typeLoose(ed, document.createTextNode('いちだん'))
+    expect(ed.wysiwyg.children.length).toBe(0)
+    ed.wysiwyg.dispatchEvent(new Event('compositionend'))
+    expect(ed.wysiwyg.firstElementChild?.tagName).toBe('P')
+  })
+
+  it('leaves bare text alone when it is part of a line, or when the option is off', () => {
+    const ed = new KuroEditor(makeMount(), { blockIds: true, initialContent: '' })
+    ed.wysiwyg.innerHTML = '<b>太字</b>'
+    typeLoose(ed, document.createTextNode('続き'))
+    expect(ed.wysiwyg.querySelector('p')).toBeNull()
+    const off = new KuroEditor(makeMount(), { initialContent: '' })
+    off.wysiwyg.innerHTML = ''
+    typeLoose(off, document.createTextNode('一'))
+    expect(off.wysiwyg.querySelector('p')).toBeNull()
+  })
 })

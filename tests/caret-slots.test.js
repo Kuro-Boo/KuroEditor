@@ -144,15 +144,92 @@ describe('caret landing slots for terminal/frame blocks', () => {
     expect(slot.contains(window.getSelection().anchorNode) || window.getSelection().anchorNode === slot).toBe(true)
   })
 
-  it('creates a paragraph in a genuine gap, not beside a block in its vertical band', () => {
-    const ed = makeEditor('<p>A</p><p>B</p>')
-    const [a, b] = ed.wysiwyg.children
-    a.getBoundingClientRect = () => ({ top: 10, bottom: 30 })
-    b.getBoundingClientRect = () => ({ top: 70, bottom: 90 })
-    expect(ed._insertParagraphAtBlankPoint(50)).toBe(true)
-    expect(ed.wysiwyg.children[1].innerHTML).toBe('<br>')
-    expect(ed._insertParagraphAtBlankPoint(80)).toBe(false)
-    expect(ed.wysiwyg.children.length).toBe(3)
+  // 押しただけで改行が増えた（2026-12-28）。行を作るほかの方法がある所では作らない。
+  describe('tap on canvas whitespace', () => {
+    const T = '<table><tbody><tr><td>A</td></tr></tbody></table>'
+    const C = '<div class="kuro-callout"><p>B</p></div>'
+    // 本物のブロックを 20px の高さ・20px の隙間で並べる: 10-30, 50-70, …
+    const layout = (ed) => [...ed.wysiwyg.children]
+      .filter((el) => !el.hasAttribute('data-kuro-caret-slot'))
+      .forEach((el, i) => { el.getBoundingClientRect = () => ({ top: 10 + i * 40, bottom: 30 + i * 40 }) })
+    const blanks = (ed) => (ed.getContent().match(/<p[^>]*><br><\/p>/g) || []).length
+
+    it.each([
+      ['p / p', '<p>A</p><p>B</p>'],
+      ['heading / p', '<h2>A</h2><p>B</p>'],
+    ])('adds nothing between %s', (_name, html) => {
+      const ed = makeEditor(html)
+      layout(ed)
+      expect(ed._insertParagraphAtBlankPoint(40)).toBe(false)
+      expect(blanks(ed)).toBe(0)
+    })
+
+    it.each([
+      ['p / table', '<p>A</p>' + T, 'p', 1],
+      ['callout / heading', C + '<h2>B</h2>', 'h2', 0],
+      ['list / table', '<ul><li>1</li><li>2</li></ul>' + T, 'li:last-child', 1],
+    ])('puts the caret in the neighbouring line between %s', (_name, html, line, offset) => {
+      const ed = makeEditor(html)
+      layout(ed)
+      expect(ed._insertParagraphAtBlankPoint(40)).toBe(true)
+      expect(blanks(ed)).toBe(0)
+      const { anchorNode, anchorOffset } = window.getSelection()
+      expect(anchorNode).toBe(ed.wysiwyg.querySelector(line))
+      expect(anchorOffset).toBe(offset)
+    })
+
+    it('adds one line between adjacent frames and above a leading frame', () => {
+      const ed = makeEditor(T + C)
+      layout(ed)
+      expect(ed._insertParagraphAtBlankPoint(40)).toBe(true)
+      expect(ed.wysiwyg.children[1].hasAttribute('data-kuro-caret-slot')).toBe(false)
+      expect(blanks(ed)).toBe(1)
+      expect(ed._insertParagraphAtBlankPoint(5)).toBe(true)
+      expect(ed.wysiwyg.firstElementChild.tagName).toBe('P')
+      expect(blanks(ed)).toBe(2)
+    })
+
+    it('treats URL cards as frames: a line between two cards, none beside a paragraph', () => {
+      const card = '[[https://example.com/|]]'
+      const cards = makeEditor(card + card)
+      layout(cards)
+      expect(cards._insertParagraphAtBlankPoint(40)).toBe(true)
+      expect(blanks(cards)).toBe(1)
+      const mixed = makeEditor('<p>A</p>' + card)
+      layout(mixed)
+      expect(mixed._insertParagraphAtBlankPoint(40)).toBe(true)
+      expect(blanks(mixed)).toBe(0)
+      expect(window.getSelection().anchorNode).toBe(mixed.wysiwyg.querySelector('p'))
+    })
+
+    it('leaves a tap above a leading paragraph, or beside a block, to the browser', () => {
+      const ed = makeEditor('<p>A</p>' + T)
+      layout(ed)
+      expect(ed._insertParagraphAtBlankPoint(5)).toBe(false)
+      expect(ed._insertParagraphAtBlankPoint(60)).toBe(false)
+      expect(blanks(ed)).toBe(0)
+    })
+
+    it.each([['p', '<p>A</p>'], ['table', '<p>A</p>' + T]])(
+      'adds one line below a terminal %s, and only one however often it is tapped', (_name, html) => {
+        const ed = makeEditor(html)
+        layout(ed)
+        for (let i = 0; i < 3; i++) {
+          expect(ed._insertParagraphAtBlankPoint(500)).toBe(true)
+          ed.wysiwyg.lastElementChild.getBoundingClientRect = () => ({ top: 200, bottom: 220 })
+        }
+        expect(blanks(ed)).toBe(1)
+        expect(window.getSelection().anchorNode).toBe(ed.wysiwyg.lastElementChild)
+      })
+
+    it('does not add a line on a right click', () => {
+      const ed = makeEditor('<p>A</p>')
+      layout(ed)
+      const event = new MouseEvent('pointerdown', { bubbles: true, cancelable: true, button: 2, clientY: 500 })
+      ed.wysiwyg.dispatchEvent(event)
+      expect(event.defaultPrevented).toBe(false)
+      expect(blanks(ed)).toBe(0)
+    })
   })
 
   it('rebuilds the terminal slot after the following paragraph is deleted', async () => {

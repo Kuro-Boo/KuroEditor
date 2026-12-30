@@ -141,6 +141,15 @@ h5[id^='kuro-h-'] {
   color: var(--kuro-h5-color);
 }
 
+/* 章(見出し 1)を囲む縁(#spec-chapter-frame)。ホストが縁を渡したときだけ付くクラスで、変数は
+   chapter-frame.js が置く。四隅は伸びず、辺と真ん中だけが伸びる。囲みや表の中の見出しには付けない。 */
+.kuro-chapter-frame .kuro-content > h1 {
+  border: var(--kuro-chapter-frame-width) solid transparent;
+  border-image: var(--kuro-chapter-frame-image) var(--kuro-chapter-frame-slice) fill;
+  padding: 0.4em 0.6em;
+  text-align: center;
+}
+
 /* Paragraphs */
 .kuro-content p {
   margin: 0.375rem 0;
